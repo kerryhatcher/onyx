@@ -30,6 +30,10 @@ class EmbeddingModelTextType:
             EmbedTextType.QUERY: "RETRIEVAL_QUERY",
             EmbedTextType.PASSAGE: "RETRIEVAL_DOCUMENT",
         },
+        EmbeddingProvider.BEDROCK: {
+            EmbedTextType.QUERY: "search_query",
+            EmbedTextType.PASSAGE: "search_document",
+        },
     }
 
     @staticmethod

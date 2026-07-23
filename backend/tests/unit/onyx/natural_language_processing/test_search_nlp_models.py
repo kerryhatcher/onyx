@@ -673,3 +673,27 @@ async def test_batch_encode_async_caller_multi_batch() -> None:
     # Postcondition.
     assert result == [_embedding_for_idx(i) for i in range(n_texts)]
     assert spy_asyncio_run.call_count == 0
+
+
+def test_bedrock_provider_exists_and_maps_text_types() -> None:
+    from onyx.natural_language_processing.constants import EmbeddingModelTextType
+
+    assert EmbeddingProvider.BEDROCK.value == "bedrock"
+    assert (
+        EmbeddingModelTextType.get_type(
+            EmbeddingProvider.BEDROCK, EmbedTextType.QUERY
+        )
+        == "search_query"
+    )
+    assert (
+        EmbeddingModelTextType.get_type(
+            EmbeddingProvider.BEDROCK, EmbedTextType.PASSAGE
+        )
+        == "search_document"
+    )
+
+
+def test_cloud_embedding_accepts_no_api_key() -> None:
+    embedding = CloudEmbedding(api_key=None, provider=EmbeddingProvider.BEDROCK)
+    assert embedding.api_key is None
+    assert embedding.sanitized_api_key == "********"
