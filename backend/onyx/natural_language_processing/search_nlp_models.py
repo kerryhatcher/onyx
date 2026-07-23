@@ -894,7 +894,7 @@ class EmbeddingModel:
         if self.provider_type is None:
             raise ValueError("Provider type is required for direct API calls")
 
-        if self.api_key is None:
+        if self.api_key is None and self.provider_type != EmbeddingProvider.BEDROCK:
             logger.error("API key not provided for cloud model")
             raise RuntimeError("API key not provided for cloud model")
 

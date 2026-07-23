@@ -778,3 +778,58 @@ def test_resolve_aws_region_prefers_aws_region(
     monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
     with pytest.raises(ValueError):
         _resolve_aws_region()
+
+
+@pytest.mark.asyncio
+async def test_direct_api_call_allows_bedrock_without_key() -> None:
+    model = EmbeddingModel(
+        server_host="localhost",
+        server_port=9000,
+        model_name="amazon.titan-embed-text-v2:0",
+        normalize=True,
+        query_prefix=None,
+        passage_prefix=None,
+        api_key=None,
+        api_url=None,
+        provider_type=EmbeddingProvider.BEDROCK,
+    )
+
+    with patch.object(
+        CloudEmbedding, "embed", new=AsyncMock(return_value=[[0.1, 0.2]])
+    ):
+        request = EmbedRequest(
+            texts=["hello"],
+            max_context_length=512,
+            normalize_embeddings=True,
+            api_key=None,
+            provider_type=EmbeddingProvider.BEDROCK,
+            text_type=EmbedTextType.PASSAGE,
+        )
+        response = await model._make_direct_api_call(request)
+
+    assert response.embeddings == [[0.1, 0.2]]
+
+
+@pytest.mark.asyncio
+async def test_direct_api_call_still_requires_key_for_openai() -> None:
+    model = EmbeddingModel(
+        server_host="localhost",
+        server_port=9000,
+        model_name="text-embedding-3-small",
+        normalize=True,
+        query_prefix=None,
+        passage_prefix=None,
+        api_key=None,
+        api_url=None,
+        provider_type=EmbeddingProvider.OPENAI,
+    )
+    request = EmbedRequest(
+        texts=["hello"],
+        max_context_length=512,
+        normalize_embeddings=True,
+        api_key=None,
+        provider_type=EmbeddingProvider.OPENAI,
+        text_type=EmbedTextType.PASSAGE,
+    )
+    with pytest.raises(RuntimeError, match="API key not provided"):
+        await model._make_direct_api_call(request)
