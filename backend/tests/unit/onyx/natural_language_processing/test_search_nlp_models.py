@@ -697,3 +697,84 @@ def test_cloud_embedding_accepts_no_api_key() -> None:
     embedding = CloudEmbedding(api_key=None, provider=EmbeddingProvider.BEDROCK)
     assert embedding.api_key is None
     assert embedding.sanitized_api_key == "********"
+
+
+@pytest.mark.asyncio
+async def test_embed_bedrock_titan_default_chain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+
+    body_stream = AsyncMock()
+    body_stream.read = AsyncMock(return_value=b'{"embedding": [0.1, 0.2]}')
+    bedrock_client = AsyncMock()
+    bedrock_client.invoke_model = AsyncMock(return_value={"body": body_stream})
+    bedrock_client.__aenter__ = AsyncMock(return_value=bedrock_client)
+    bedrock_client.__aexit__ = AsyncMock(return_value=None)
+    session = MagicMock()
+    session.client = MagicMock(return_value=bedrock_client)
+
+    with patch(
+        "onyx.natural_language_processing.search_nlp_models.aioboto3.Session",
+        return_value=session,
+    ):
+        embedding = CloudEmbedding(api_key=None, provider=EmbeddingProvider.BEDROCK)
+        try:
+            result = await embedding._embed_bedrock(
+                ["a", "b"], "amazon.titan-embed-text-v2:0", "search_document", None
+            )
+        finally:
+            await embedding.aclose()
+
+    # One invoke_model per text for Titan; no explicit creds passed to Session.
+    assert result == [[0.1, 0.2], [0.1, 0.2]]
+    assert bedrock_client.invoke_model.await_count == 2
+    session.client.assert_called_once_with("bedrock-runtime", region_name="us-east-1")
+
+
+@pytest.mark.asyncio
+async def test_embed_bedrock_cohere_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+
+    body_stream = AsyncMock()
+    body_stream.read = AsyncMock(
+        return_value=b'{"embeddings": [[0.1], [0.2]]}'
+    )
+    bedrock_client = AsyncMock()
+    bedrock_client.invoke_model = AsyncMock(return_value={"body": body_stream})
+    bedrock_client.__aenter__ = AsyncMock(return_value=bedrock_client)
+    bedrock_client.__aexit__ = AsyncMock(return_value=None)
+    session = MagicMock()
+    session.client = MagicMock(return_value=bedrock_client)
+
+    with patch(
+        "onyx.natural_language_processing.search_nlp_models.aioboto3.Session",
+        return_value=session,
+    ):
+        embedding = CloudEmbedding(api_key=None, provider=EmbeddingProvider.BEDROCK)
+        try:
+            result = await embedding._embed_bedrock(
+                ["a", "b"], "cohere.embed-english-v3", "search_document", None
+            )
+        finally:
+            await embedding.aclose()
+
+    assert result == [[0.1], [0.2]]
+    assert bedrock_client.invoke_model.await_count == 1  # single batched call
+
+
+def test_resolve_aws_region_prefers_aws_region(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from onyx.natural_language_processing.search_nlp_models import _resolve_aws_region
+
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-central-1")
+    assert _resolve_aws_region() == "us-west-2"
+
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    assert _resolve_aws_region() == "eu-central-1"
+
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    with pytest.raises(ValueError):
+        _resolve_aws_region()
