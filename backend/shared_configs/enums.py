@@ -8,6 +8,7 @@ class EmbeddingProvider(str, Enum):
     GOOGLE = "google"
     LITELLM = "litellm"
     AZURE = "azure"
+    BEDROCK = "bedrock"
 
 
 class RerankerProvider(str, Enum):

@@ -271,6 +271,17 @@ def _format_vertex_embedding_text(text: str, model: str, embedding_type: str) ->
     return template.format(text=text)
 
 
+def _resolve_aws_region() -> str:
+    # boto3 auto-reads only AWS_DEFAULT_REGION, so resolve AWS_REGION ourselves.
+    region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
+    if not region:
+        raise ValueError(
+            "AWS region not configured for Bedrock embeddings. "
+            "Set AWS_REGION or AWS_DEFAULT_REGION."
+        )
+    return region
+
+
 def format_embedding_error(
     error: Exception,
     service_name: str,
@@ -325,7 +336,7 @@ class AuthenticationError(Exception):
 class CloudEmbedding:
     def __init__(
         self,
-        api_key: str,
+        api_key: str | None,
         provider: EmbeddingProvider,
         api_url: str | None = None,
         api_version: str | None = None,
@@ -338,7 +349,9 @@ class CloudEmbedding:
         self.timeout = timeout
         self.http_client = httpx.AsyncClient(timeout=timeout)
         self._closed = False
-        self.sanitized_api_key = api_key[:4] + "********" + api_key[-4:]
+        self.sanitized_api_key = (
+            api_key[:4] + "********" + api_key[-4:] if api_key else "********"
+        )
 
     async def _embed_openai(
         self, texts: list[str], model: str | None, reduced_dimension: int | None
@@ -573,6 +586,64 @@ class CloudEmbedding:
         result = response.json()
         return [embedding["embedding"] for embedding in result["data"]]
 
+    async def _embed_bedrock(
+        self,
+        texts: list[str],
+        model: str | None,
+        embedding_type: str,
+        reduced_dimension: int | None,
+    ) -> list[Embedding]:
+        if not model:
+            raise ValueError("Model name is required for Bedrock embedding.")
+
+        region_name = _resolve_aws_region()
+        # No explicit keys: boto3 resolves the default chain (task/instance role).
+        session = aioboto3.Session()
+
+        final_embeddings: list[Embedding] = []
+        async with session.client(
+            "bedrock-runtime", region_name=region_name
+        ) as bedrock_client:
+            if model.startswith("cohere."):
+                for text_batch in batch_list(texts, _COHERE_MAX_INPUT_LEN):
+                    body = json.dumps(
+                        {
+                            "texts": text_batch,
+                            "input_type": embedding_type,
+                            "truncate": "END",
+                            "embedding_types": ["float"],
+                        }
+                    )
+                    response = await bedrock_client.invoke_model(
+                        modelId=model,
+                        accept="application/json",
+                        contentType="application/json",
+                        body=body,
+                    )
+                    response_body = json.loads(await response["body"].read())
+                    embeddings = response_body["embeddings"]
+                    # Cohere on Bedrock returns either a flat list (float only)
+                    # or a {"float": [...]} bucket when embedding_types is set.
+                    if isinstance(embeddings, dict):
+                        embeddings = embeddings["float"]
+                    final_embeddings.extend(embeddings)
+            else:
+                # Amazon Titan embeds a single inputText per request.
+                for text in texts:
+                    payload: dict[str, Any] = {"inputText": text}
+                    if reduced_dimension is not None:
+                        payload["dimensions"] = reduced_dimension
+                    response = await bedrock_client.invoke_model(
+                        modelId=model,
+                        accept="application/json",
+                        contentType="application/json",
+                        body=json.dumps(payload),
+                    )
+                    response_body = json.loads(await response["body"].read())
+                    final_embeddings.append(response_body["embedding"])
+
+        return final_embeddings
+
     @retry(
         retry=retry_if_exception_type(RuntimeError),
         stop=stop_after_attempt(_RETRY_TRIES),
@@ -605,6 +676,10 @@ class CloudEmbedding:
                 return await self._embed_voyage(texts, model_name, embedding_type)
             elif self.provider == EmbeddingProvider.GOOGLE:
                 return await self._embed_vertex(
+                    texts, model_name, embedding_type, reduced_dimension
+                )
+            elif self.provider == EmbeddingProvider.BEDROCK:
+                return await self._embed_bedrock(
                     texts, model_name, embedding_type, reduced_dimension
                 )
             else:
@@ -650,7 +725,7 @@ class CloudEmbedding:
 
     @staticmethod
     def create(
-        api_key: str,
+        api_key: str | None,
         provider: EmbeddingProvider,
         api_url: str | None = None,
         api_version: str | None = None,
@@ -819,7 +894,7 @@ class EmbeddingModel:
         if self.provider_type is None:
             raise ValueError("Provider type is required for direct API calls")
 
-        if self.api_key is None:
+        if self.api_key is None and self.provider_type != EmbeddingProvider.BEDROCK:
             logger.error("API key not provided for cloud model")
             raise RuntimeError("API key not provided for cloud model")
 
