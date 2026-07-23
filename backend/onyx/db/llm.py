@@ -1,3 +1,5 @@
+from typing import Any
+
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, load_only, selectinload
@@ -193,6 +195,15 @@ def fetch_persona_with_groups(db_session: Session, persona_id: int) -> Persona |
     )
 
 
+def _strip_empty_strings(data: dict[str, Any]) -> dict[str, Any]:
+    # Treat blank credential fields as absent so Bedrock can fall back to the
+    # boto3 default credential chain (IAM role) instead of a blank key.
+    return {
+        key: (None if isinstance(value, str) and value.strip() == "" else value)
+        for key, value in data.items()
+    }
+
+
 def upsert_cloud_embedding_provider(
     db_session: Session, provider: CloudEmbeddingProviderCreationRequest
 ) -> CloudEmbeddingProvider:
@@ -201,11 +212,12 @@ def upsert_cloud_embedding_provider(
         .filter_by(provider_type=provider.provider_type)
         .first()
     )
+    provider_data = _strip_empty_strings(provider.model_dump())
     if existing_provider:
-        for key, value in provider.model_dump().items():
+        for key, value in provider_data.items():
             setattr(existing_provider, key, value)
     else:
-        new_provider = CloudEmbeddingProviderModel(**provider.model_dump())
+        new_provider = CloudEmbeddingProviderModel(**provider_data)
 
         db_session.add(new_provider)
         existing_provider = new_provider
