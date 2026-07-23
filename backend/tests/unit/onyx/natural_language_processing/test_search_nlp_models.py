@@ -738,7 +738,7 @@ async def test_embed_bedrock_cohere_batch(monkeypatch: pytest.MonkeyPatch) -> No
 
     body_stream = AsyncMock()
     body_stream.read = AsyncMock(
-        return_value=b'{"embeddings": [[0.1], [0.2]]}'
+        return_value=b'{"embeddings": {"float": [[0.1], [0.2]]}}'
     )
     bedrock_client = AsyncMock()
     bedrock_client.invoke_model = AsyncMock(return_value={"body": body_stream})
@@ -760,6 +760,37 @@ async def test_embed_bedrock_cohere_batch(monkeypatch: pytest.MonkeyPatch) -> No
             await embedding.aclose()
 
     assert result == [[0.1], [0.2]]
+    assert bedrock_client.invoke_model.await_count == 1  # single batched call
+
+
+@pytest.mark.asyncio
+async def test_embed_bedrock_cohere_flat_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+
+    body_stream = AsyncMock()
+    body_stream.read = AsyncMock(
+        return_value=b'{"embeddings": [[0.3], [0.4]]}'
+    )
+    bedrock_client = AsyncMock()
+    bedrock_client.invoke_model = AsyncMock(return_value={"body": body_stream})
+    bedrock_client.__aenter__ = AsyncMock(return_value=bedrock_client)
+    bedrock_client.__aexit__ = AsyncMock(return_value=None)
+    session = MagicMock()
+    session.client = MagicMock(return_value=bedrock_client)
+
+    with patch(
+        "onyx.natural_language_processing.search_nlp_models.aioboto3.Session",
+        return_value=session,
+    ):
+        embedding = CloudEmbedding(api_key=None, provider=EmbeddingProvider.BEDROCK)
+        try:
+            result = await embedding._embed_bedrock(
+                ["c", "d"], "cohere.embed-english-v3", "search_document", None
+            )
+        finally:
+            await embedding.aclose()
+
+    assert result == [[0.3], [0.4]]
     assert bedrock_client.invoke_model.await_count == 1  # single batched call
 
 
